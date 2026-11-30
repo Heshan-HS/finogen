@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons/lucide_icons.dart';
 import '../../../core/theme/app_colors.dart';
+import '../../../core/providers/auth_state_provider.dart';
 import '../../../core/providers/theme_provider.dart';
 import 'widgets/desktop_metrics_row.dart';
 import 'widgets/desktop_spending_overview.dart';
@@ -78,8 +79,10 @@ class _DesktopHomeScreenState extends ConsumerState<DesktopHomeScreen> {
                                     ),
                                     const SizedBox(height: 24),
                                     const DesktopBudgetStatus(),
-                                    const SizedBox(height: 24),
-                                    const DesktopNovaGenBusinessCard(),
+                                    if (ref.watch(isOwnerProvider)) ...[
+                                      const SizedBox(height: 24),
+                                      const DesktopNovaGenBusinessCard(),
+                                    ],
                                   ],
                                 ),
                               ),

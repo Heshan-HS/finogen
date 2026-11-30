@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/novagen_api_service.dart';
+import 'auth_state_provider.dart';
 
 class NovaGenAdminState {
   final bool isLoading;
@@ -83,6 +84,11 @@ class NovaGenAdminNotifier extends Notifier<NovaGenAdminState> {
       _autoRefreshTimer?.cancel();
     });
 
+    final isOwner = ref.watch(isOwnerProvider);
+    if (!isOwner) {
+      return NovaGenAdminState(telemetry: NovaGenTelemetryData.empty());
+    }
+
     _autoRefreshTimer = Timer.periodic(const Duration(seconds: 45), (_) {
       fetchTelemetry(silent: true);
     });
@@ -94,6 +100,7 @@ class NovaGenAdminNotifier extends Notifier<NovaGenAdminState> {
   }
 
   Future<void> fetchTelemetry({bool silent = false}) async {
+    if (!ref.read(isOwnerProvider)) return;
     if (!silent) {
       state = state.copyWith(isLoading: true);
     }

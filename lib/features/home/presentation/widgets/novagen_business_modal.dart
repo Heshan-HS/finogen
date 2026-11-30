@@ -200,6 +200,7 @@ class _NovaGenBusinessModalState extends ConsumerState<NovaGenBusinessModal> {
                   _buildQuickAddTab(context, isDark, currency),
                   _buildStatsTab(context, isDark, businessState, currency, decimalFormat),
                   _buildHistoryTab(context, isDark, businessState, currency, decimalFormat),
+                  _buildHistoryTab(context, isDark, businessState, currency, decimalFormat, monthOnly: true),
                 ],
               ),
             ),
@@ -280,6 +281,7 @@ class _NovaGenBusinessModalState extends ConsumerState<NovaGenBusinessModal> {
             _tabButton('Quick Add', LucideIcons.plusCircle, 0, emeraldPrimary),
             _tabButton('VPS & P&L', LucideIcons.server, 1, emeraldPrimary),
             _tabButton('History', LucideIcons.history, 2, emeraldPrimary),
+            _tabButton('Month', LucideIcons.calendar, 3, emeraldPrimary),
           ],
         ),
       ),
@@ -807,12 +809,33 @@ class _NovaGenBusinessModalState extends ConsumerState<NovaGenBusinessModal> {
     bool isDark,
     NovaGenBusinessState state,
     String currency,
-    NumberFormat decimalFormat,
-  ) {
+    NumberFormat decimalFormat, {
+    bool monthOnly = false,
+  }) {
     final emeraldPrimary = isDark ? const Color(0xFF00D9A8) : const Color(0xFF005A36);
     final textDark = isDark ? const Color(0xFFF2FAF6) : const Color(0xFF0F172A);
     final textMuted = isDark ? const Color(0xFFA5B4AD) : const Color(0xFF64748B);
-    final txList = state.businessTransactions;
+    final now = DateTime.now();
+    final txList = monthOnly
+        ? state.businessTransactions
+            .where((t) => t.date.year == now.year && t.date.month == now.month)
+            .toList()
+        : state.businessTransactions;
+
+    double monthInc = 0.0;
+    double monthCost = 0.0;
+    if (monthOnly) {
+      for (final t in txList) {
+        if (t.isIncome) {
+          monthInc += t.amount;
+        } else {
+          final nl = t.note.toLowerCase();
+          if (t.categoryId == 'exp_novagen_server' || nl.contains('netcup') || nl.contains('foreign pos')) {
+            monthCost += t.amount;
+          }
+        }
+      }
+    }
 
     if (txList.isEmpty) {
       return Center(
@@ -821,7 +844,10 @@ class _NovaGenBusinessModalState extends ConsumerState<NovaGenBusinessModal> {
           children: [
             Icon(LucideIcons.fileSpreadsheet, size: 40, color: textMuted.withOpacity(0.5)),
             const SizedBox(height: 12),
-            Text('No NovaGen transactions recorded yet', style: TextStyle(color: textMuted, fontSize: 13)),
+            Text(
+              monthOnly ? 'No NovaGen transactions this month' : 'No NovaGen transactions recorded yet',
+              style: TextStyle(color: textMuted, fontSize: 13),
+            ),
             const SizedBox(height: 4),
             Text('Use Quick Add to log new client payments or expenses', style: TextStyle(color: textMuted.withOpacity(0.6), fontSize: 11)),
           ],
@@ -829,7 +855,52 @@ class _NovaGenBusinessModalState extends ConsumerState<NovaGenBusinessModal> {
       );
     }
 
-    return ListView.separated(
+    return Column(
+      children: [
+        if (monthOnly)
+          Container(
+            margin: const EdgeInsets.fromLTRB(20, 14, 20, 0),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: BoxDecoration(
+              color: isDark ? const Color(0x1400D9A8) : const Color(0xFFE8F5ED),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: emeraldPrimary.withOpacity(0.25)),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      DateFormat('MMMM yyyy').format(now),
+                      style: TextStyle(color: textDark, fontSize: 13, fontWeight: FontWeight.w700),
+                    ),
+                    Text(
+                      '${txList.length} transaction(s) this month',
+                      style: TextStyle(color: textMuted, fontSize: 11),
+                    ),
+                  ],
+                ),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Text(
+                      '+$currency ${decimalFormat.format(monthInc)}',
+                      style: TextStyle(color: emeraldPrimary, fontSize: 13, fontWeight: FontWeight.w700),
+                    ),
+                    if (monthCost > 0)
+                      Text(
+                        'VPS: -$currency ${decimalFormat.format(monthCost)}',
+                        style: const TextStyle(color: Color(0xFFEF4444), fontSize: 11, fontWeight: FontWeight.w600),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        Expanded(
+          child: ListView.separated(
       padding: const EdgeInsets.all(20),
       itemCount: txList.length,
       separatorBuilder: (_, __) => const SizedBox(height: 10),
@@ -890,6 +961,9 @@ class _NovaGenBusinessModalState extends ConsumerState<NovaGenBusinessModal> {
           ),
         );
       },
+          ),
+        ),
+      ],
     );
   }
 }

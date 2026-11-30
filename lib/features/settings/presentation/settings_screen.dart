@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons/lucide_icons.dart';
 import 'package:local_auth/local_auth.dart';
+import '../../../core/providers/auth_state_provider.dart';
 import '../../../core/providers/security_provider.dart';
 import '../../../core/providers/settings_provider.dart';
 import '../../../core/theme/app_colors.dart';
@@ -399,7 +400,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   }
 
   Widget _bankSmsSyncCard(BuildContext context) {
-    if (kIsWeb || !Platform.isAndroid) return const SizedBox.shrink();
+    if (kIsWeb || !Platform.isAndroid || !ref.watch(isOwnerProvider)) return const SizedBox.shrink();
 
     final smsState = ref.watch(smsSyncServiceProvider);
     final smsNotifier = ref.read(smsSyncServiceProvider.notifier);

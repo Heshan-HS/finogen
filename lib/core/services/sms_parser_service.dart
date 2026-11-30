@@ -94,7 +94,11 @@ class SmsParserService {
 
     final effectiveDate = smsTimestamp ?? DateTime.now();
 
-    final idString = 'NTB_${accNo}_${amount.toStringAsFixed(2)}_${typeStr}_${currentBal?.toStringAsFixed(2) ?? ""}_${effectiveDate.year}${effectiveDate.month.toString().padLeft(2, '0')}${effectiveDate.day.toString().padLeft(2, '0')}${effectiveDate.hour.toString().padLeft(2, '0')}${effectiveDate.minute.toString().padLeft(2, '0')}';
+    final dayKey = '${effectiveDate.year}${effectiveDate.month.toString().padLeft(2, '0')}${effectiveDate.day.toString().padLeft(2, '0')}';
+    final timeSuffix = currentBal != null
+        ? ''
+        : '_${effectiveDate.hour.toString().padLeft(2, '0')}${effectiveDate.minute.toString().padLeft(2, '0')}';
+    final idString = 'NTB_${accNo}_${amount.toStringAsFixed(2)}_${typeStr}_${currentBal?.toStringAsFixed(2) ?? ""}_$dayKey$timeSuffix';
     final refId = _generateHash(idString);
 
     return ParsedBankTransaction(

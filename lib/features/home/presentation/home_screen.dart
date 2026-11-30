@@ -1,4 +1,5 @@
 import '../../../core/providers/analytics_providers.dart';
+import '../../../core/providers/auth_state_provider.dart';
 import '../../../core/models/account_model.dart';
 import 'widgets/gf_holding_modal.dart';
 import 'widgets/novagen_business_modal.dart';
@@ -70,8 +71,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with SingleTickerProvid
       curve: Curves.easeOutCubic,
     ));
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      ref.read(smsSyncServiceProvider.notifier).init();
-      ref.read(smsSyncServiceProvider.notifier).reconcileAccounts();
+      if (ref.read(isOwnerProvider)) {
+        ref.read(smsSyncServiceProvider.notifier).init();
+        ref.read(smsSyncServiceProvider.notifier).reconcileAccounts();
+      }
     });
   }
 
@@ -85,6 +88,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with SingleTickerProvid
   Widget build(BuildContext context) {
     final balanceState = ref.watch(balanceProvider);
     final rate = ref.watch(currencyRateProvider);
+    final isOwner = ref.watch(isOwnerProvider);
 
     ref.listen(mainNavIndexProvider, (prev, next) {
       if (next == 0) {
@@ -121,10 +125,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with SingleTickerProvid
           const SizedBox(height: 14),
           // Action Buttons: Income & Expense (under Quick Access)
           _actionButtons(),
-          const SizedBox(height: 12),
-          _novagenBusinessMobileCard(context),
-          const SizedBox(height: 12),
-          _gfHoldingMobileCard(context),
+          if (isOwner) ...[
+            const SizedBox(height: 12),
+            _novagenBusinessMobileCard(context),
+            const SizedBox(height: 12),
+            _gfHoldingMobileCard(context),
+          ],
           const SizedBox(height: 20),
           _budgetStatusCard(rate),
           const SizedBox(height: 16),
@@ -137,7 +143,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with SingleTickerProvid
 
   // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ HEADER (AppHeader.tsx)
   Widget _bankSmsSyncCard(BuildContext context) {
-    if (kIsWeb || !Platform.isAndroid) return const SizedBox.shrink();
+    if (kIsWeb || !Platform.isAndroid || !ref.watch(isOwnerProvider)) return const SizedBox.shrink();
 
     final smsState = ref.watch(smsSyncServiceProvider);
     final smsNotifier = ref.read(smsSyncServiceProvider.notifier);

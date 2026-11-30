@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import '../../../core/providers/auth_state_provider.dart';
 
 class MexcSyncService {
   static const String _backendUrl = 'https://finance.novagen.software/api/crypto/mexc/balance';
@@ -10,8 +11,7 @@ class MexcSyncService {
   static Future<void> syncMexcBalance() async {
     try {
       final user = FirebaseAuth.instance.currentUser;
-      if (user == null) {
-        print('[MexcSyncService] No user logged in.');
+      if (user == null || !isOwnerUserSync()) {
         return;
       }
       print('[MexcSyncService] Sync starting for: ' + user.uid);

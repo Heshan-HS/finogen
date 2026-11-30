@@ -43,6 +43,18 @@ class CloudTransactionRepository implements TransactionRepository {
     final data = transaction.toMap();
     data['userId'] = uid;
     
+    final extRef = transaction.externalRefId;
+    if (extRef != null && extRef.isNotEmpty) {
+      final safeRef = extRef.replaceAll(RegExp(r'[^a-zA-Z0-9_\-]'), '_');
+      final docRef = _transactions.doc('${uid}_$safeRef');
+      final existing = await docRef.get();
+      if (existing.exists) {
+        return; // Idempotent guard: never create duplicate Firestore doc for same SMS ref
+      }
+      await docRef.set(data);
+      return;
+    }
+
     await _transactions.add(data);
   }
 
@@ -91,6 +103,15 @@ class LocalTransactionRepository implements TransactionRepository {
   @override
   Future<void> addTransaction(TransactionModel transaction) async {
     final box = await _getBox();
+    final extRef = transaction.externalRefId;
+    if (extRef != null && extRef.isNotEmpty) {
+      for (final key in box.keys) {
+        final raw = box.get(key);
+        if (raw is Map && raw['externalRefId'] == extRef) {
+          return; // Idempotent guard: never create duplicate Hive record for same SMS ref
+        }
+      }
+    }
     final data = transaction.toMap();
     // Convert Timestamp to ISO8601 for local storage
     data['date'] = transaction.date.toIso8601String();

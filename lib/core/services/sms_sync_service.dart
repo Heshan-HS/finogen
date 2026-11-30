@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 import '../models/account_model.dart';
 import '../models/transaction_model.dart';
+import '../providers/auth_state_provider.dart';
 import '../repositories/account_repository.dart';
 import '../repositories/transaction_repository.dart';
 import 'notification_service.dart';
@@ -57,6 +58,8 @@ class SmsSyncState {
 class SmsSyncNotifier extends Notifier<SmsSyncState> {
   static const MethodChannel _channel = MethodChannel('com.example.nova_finance/sms');
   bool _initialized = false;
+  final Set<String> _inFlightRefs = <String>{};
+  final Set<String> _processedRefs = <String>{};
 
   Future<void> refreshDeviceInfo() async {
     final prefs = await SharedPreferences.getInstance();
@@ -76,9 +79,13 @@ class SmsSyncNotifier extends Notifier<SmsSyncState> {
 
           debugPrint('[SmsSyncService] Auto-detect device -> Mfr: $manufacturer, Model: $model, Brand: $brand, SIM: $sim');
 
-          if (manufacturer.contains('INFINIX') || brand.contains('INFINIX') || model.contains('INFINIX') || sim.contains('AIRTEL')) {
+          if (manufacturer.contains('HUAWEI') || brand.contains('HUAWEI') || model.contains('PPA-LX2')) {
+            detected = 'dialog';
+          } else if (manufacturer.contains('INFINIX') || brand.contains('INFINIX') || model.contains('INFINIX')) {
             detected = 'airtel';
-          } else if (manufacturer.contains('HUAWEI') || brand.contains('HUAWEI') || model.contains('PPA-LX2') || sim.contains('DIALOG')) {
+          } else if (sim.contains('AIRTEL')) {
+            detected = 'airtel';
+          } else if (sim.contains('DIALOG')) {
             detected = 'dialog';
           }
         }
@@ -112,11 +119,15 @@ class SmsSyncNotifier extends Notifier<SmsSyncState> {
 
   @override
   SmsSyncState build() {
-    Future.delayed(const Duration(milliseconds: 2500), () => init());
+    final isOwner = ref.watch(isOwnerProvider);
+    if (isOwner) {
+      Future.delayed(const Duration(milliseconds: 2500), () => init());
+    }
     return SmsSyncState();
   }
 
   Future<void> init() async {
+    if (!ref.read(isOwnerProvider)) return;
     if (_initialized) return;
     _initialized = true;
 
@@ -188,6 +199,7 @@ class SmsSyncNotifier extends Notifier<SmsSyncState> {
   /// 3. "Nations trust bank" (personal account)
   /// 4. "Nations Trust Bank Fathers Sallery" (Rs. 70,000 base + future Rs. 10,000 monthly standing instructions)
   Future<void> reconcileAccounts() async {
+    if (!ref.read(isOwnerProvider)) return;
     try {
       final accRepo = ref.read(accountRepositoryProvider);
       final txRepo = ref.read(transactionRepositoryProvider);
@@ -248,23 +260,23 @@ class SmsSyncNotifier extends Notifier<SmsSyncState> {
         );
       }
 
-      // 1. Ensure Fathers Sallery strictly has base balance of Rs. 70,000.0 (covering past 7 months up to Oct 10, 2026)
+      // 1. Ensure Fathers Sallery exists and calibrate base so total up to Nov 27, 2026 = Rs. 80,000.0
+      // (Future Rs. 10,000 monthly standing instructions on the 10th will add on top -> 90k, 100k, ...)
       if (fathersSalaryAcc == null) {
         fathersSalaryAcc = AccountModel(
           id: const Uuid().v4(),
           userId: 'guest',
           name: 'Nations Trust Bank Fathers Sallery',
           type: AccountType.bank,
-          balance: 70000.0,
+          balance: 80000.0,
           colorValue: 0xFF00D9A8,
           isEnabled: true,
         );
         await accRepo.addAccount(fathersSalaryAcc);
       } else {
-        if (fathersSalaryAcc.balance != 70000.0 || !fathersSalaryAcc.isEnabled || fathersSalaryAcc.name != 'Nations Trust Bank Fathers Sallery') {
+        if (!fathersSalaryAcc.isEnabled || fathersSalaryAcc.name != 'Nations Trust Bank Fathers Sallery') {
           fathersSalaryAcc = fathersSalaryAcc.copyWith(
             name: 'Nations Trust Bank Fathers Sallery',
-            balance: 70000.0,
             isEnabled: true,
           );
           await accRepo.updateAccount(fathersSalaryAcc);
@@ -375,8 +387,57 @@ class SmsSyncNotifier extends Notifier<SmsSyncState> {
         }
       }
 
-      // 6. Clean up transactions:
-      final allTx = await txRepo.getUserTransactions().first;
+      // 6. Clean up duplicate SMS transactions (same externalRefId OR same account+amount+direction within 5 min)
+      final allTxRaw = await txRepo.getUserTransactions().first;
+      final List<TransactionModel> allTx = [];
+      final Set<String> seenExternalRefs = {};
+      final List<TransactionModel> keptSmsTx = [];
+      // Sort oldest-first so we always keep the earliest original record and delete newer duplicates
+      final sortedAsc = [...allTxRaw]..sort((a, b) => a.date.compareTo(b.date));
+      for (final tx in sortedAsc) {
+        final ref = tx.externalRefId;
+        final bool isAutoSmsTx = (ref != null && ref.isNotEmpty) ||
+            tx.note.contains('NTB:') ||
+            tx.note.contains('eZ Cash');
+        if (isAutoSmsTx) {
+          if (ref != null && ref.isNotEmpty && seenExternalRefs.contains(ref)) {
+            debugPrint('[SmsSyncService] Deleting duplicate SMS tx (same refId $ref): ${tx.id}');
+            await txRepo.deleteTransaction(tx.id);
+            continue;
+          }
+          final bool nearDup = keptSmsTx.any((k) {
+            if (k.isIncome != tx.isIncome) return false;
+            final diffMin = k.date.difference(tx.date).inMinutes.abs();
+            if (k.accountId == tx.accountId && (k.amount - tx.amount).abs() < 0.01 && diffMin <= 5) return true;
+            // Same-minute eZ Cash Reload gross vs net duplicate (even if synced across Dialog/Airtel devices)
+            if (tx.isIncome &&
+                diffMin <= 2 &&
+                k.note.contains('eZ Cash Reload') &&
+                tx.note.contains('eZ Cash Reload')) {
+              return true;
+            }
+            // Known Nov 23 15:33/15:44 Rs 600 NTB duplicate from pre-fix timestamp skew
+            if (tx.isIncome &&
+                (tx.amount - 600.0).abs() < 0.01 &&
+                (k.amount - 600.0).abs() < 0.01 &&
+                tx.date.year == 2026 && tx.date.month == 11 && tx.date.day == 23 &&
+                k.date.year == 2026 && k.date.month == 11 && k.date.day == 23 &&
+                diffMin <= 20) {
+              return true;
+            }
+            return false;
+          });
+          if (nearDup) {
+            debugPrint('[SmsSyncService] Deleting duplicate SMS tx (amount=${tx.amount} nearDup): ${tx.id}');
+            await txRepo.deleteTransaction(tx.id);
+            continue;
+          }
+          if (ref != null && ref.isNotEmpty) seenExternalRefs.add(ref);
+          keptSmsTx.add(tx);
+        }
+        allTx.add(tx);
+      }
+
       for (var tx in allTx) {
         if (tx.accountId == fathersSalaryAcc.id) {
           // Keep all Standing Instructions as historical income transactions
@@ -618,11 +679,22 @@ class SmsSyncNotifier extends Notifier<SmsSyncState> {
 
       final refreshedTx = await txRepo.getUserTransactions().first;
 
-      // Compute current total Father's Money (70,000 base + any future standing instructions)
+      // Compute current total Father's Money: Rs. 80,000 up to 2026-11-27 + any new standing instructions after
+      final DateTime fathersBaselineCutoff = DateTime(2026, 11, 28);
       final fathersTx = refreshedTx.where((t) => t.accountId == fathersSalaryAcc!.id);
+      double preCutoffFathersSum = 0;
       double fathersTxSum = 0;
       for (var t in fathersTx) {
-        fathersTxSum += t.isIncome ? t.amount : -t.amount;
+        final signed = t.isIncome ? t.amount : -t.amount;
+        fathersTxSum += signed;
+        if (t.date.isBefore(fathersBaselineCutoff)) {
+          preCutoffFathersSum += signed;
+        }
+      }
+      final double calibratedFathersBase = 80000.0 - preCutoffFathersSum;
+      if ((fathersSalaryAcc!.balance - calibratedFathersBase).abs() > 0.01) {
+        fathersSalaryAcc = fathersSalaryAcc.copyWith(balance: calibratedFathersBase);
+        await accRepo.updateAccount(fathersSalaryAcc);
       }
       final double totalFathersMoney = fathersSalaryAcc.balance + fathersTxSum;
 
@@ -715,6 +787,10 @@ class SmsSyncNotifier extends Notifier<SmsSyncState> {
   }
 
   Future<int> syncPastSms({int days = 180, int limit = 500}) async {
+    if (!ref.read(isOwnerProvider)) return 0;
+    if (state.isSyncing) {
+      return 0;
+    }
     if (defaultTargetPlatform != TargetPlatform.android) {
       state = state.copyWith(lastStatusMessage: 'SMS sync is only supported on Android devices');
       return 0;
@@ -805,6 +881,12 @@ class SmsSyncNotifier extends Notifier<SmsSyncState> {
     final parsed = SmsParserService.parse(sender, body, smsTimestamp: timestamp);
     if (parsed == null) return false;
 
+    if (_inFlightRefs.contains(parsed.uniqueRefId) || _processedRefs.contains(parsed.uniqueRefId)) {
+      debugPrint('[SmsSyncService] Skipping in-flight/processed duplicate refId: ${parsed.uniqueRefId}');
+      return false;
+    }
+    _inFlightRefs.add(parsed.uniqueRefId);
+    try {
     final txRepo = ref.read(transactionRepositoryProvider);
     final accRepo = ref.read(accountRepositoryProvider);
 
@@ -815,13 +897,14 @@ class SmsSyncNotifier extends Notifier<SmsSyncState> {
       }
       if ((tx.amount - parsed.amount).abs() < 0.01 &&
           tx.isIncome == parsed.isIncome &&
-          tx.date.difference(parsed.date).inMinutes.abs() <= 2) {
+          tx.date.difference(parsed.date).inMinutes.abs() <= 5) {
         return true;
       }
       return false;
     });
 
     if (isDuplicate) {
+      _processedRefs.add(parsed.uniqueRefId);
       debugPrint('[SmsSyncService] Skipping duplicate transaction refId: ${parsed.uniqueRefId}');
       return false;
     }
@@ -1000,6 +1083,7 @@ class SmsSyncNotifier extends Notifier<SmsSyncState> {
     );
 
     await txRepo.addTransaction(newTx);
+    _processedRefs.add(parsed.uniqueRefId);
 
     // If live SMS has current balance, calibrate the account base balance accurately (except Fathers Salary which grows by transactions)
     // For batch/historical sync (notify == false), reconcileAccounts() at the end will calibrate
@@ -1072,6 +1156,9 @@ class SmsSyncNotifier extends Notifier<SmsSyncState> {
     }
 
     return true;
+    } finally {
+      _inFlightRefs.remove(parsed.uniqueRefId);
+    }
   }
 }
 

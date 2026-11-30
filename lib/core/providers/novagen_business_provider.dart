@@ -1,5 +1,8 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/transaction_model.dart';
+import '../services/finogen_novagen_sync_service.dart';
+import 'account_providers.dart';
+import 'auth_state_provider.dart';
 import 'transaction_providers.dart';
 
 class NovaGenBusinessState {
@@ -121,6 +124,18 @@ class NovaGenBusinessState {
 final DateTime novagenCutoffDate = DateTime(2026, 10, 17, 16, 0);
 
 final novagenBusinessProvider = Provider<NovaGenBusinessState>((ref) {
+  final isOwner = ref.watch(isOwnerProvider);
+  if (!isOwner) {
+    return const NovaGenBusinessState(
+      baseRevenue: 0.0,
+      baseExpenses: 0.0,
+      historicalServerCost: 0.0,
+      monthlyServerFee: 0.0,
+      serverRenewalDay: 22,
+      baseNetProfit: 0.0,
+    );
+  }
+
   final transactionsAsync = ref.watch(transactionsStreamProvider);
   final allTx = transactionsAsync.value ?? [];
 
@@ -251,7 +266,7 @@ final novagenBusinessProvider = Provider<NovaGenBusinessState>((ref) {
     }
   }
 
-  return NovaGenBusinessState(
+  final resultState = NovaGenBusinessState(
     baseRevenue: baseRev,
     baseExpenses: baseExp,
     historicalServerCost: baseServer,
@@ -268,4 +283,82 @@ final novagenBusinessProvider = Provider<NovaGenBusinessState>((ref) {
     isServerPaidThisCycle: serverPaidThisCycle,
     lastServerPaymentDate: latestServerPaymentDate,
   );
+
+  // Build Global Finogen Portfolio (Total Balance, All Wallets/Banks, Monthly Personal Spend)
+  final allAccounts = ref.watch(accountsStreamProvider).value ?? [];
+  FinogenPortfolioSnapshot? portfolioSnap;
+  if (allAccounts.isNotEmpty) {
+    final enabledAccounts = allAccounts.where((a) => a.isEnabled && !a.excludeFromTotal).toList();
+    final enabledIds = enabledAccounts.map((a) => a.id).toSet();
+    final accountNameMap = {for (final a in allAccounts) a.id: a.name};
+
+    // Derived balance per account (exact formula from balanceProvider / accountDerivedBalanceProvider)
+    final Map<String, double> derivedMap = {for (final a in allAccounts) a.id: a.balance};
+    double totalIncome = 0.0;
+    double totalExpense = 0.0;
+    double monthlyIncome = 0.0;
+    double monthlyExpense = 0.0;
+
+    for (final tx in allTx) {
+      if (derivedMap.containsKey(tx.accountId)) {
+        derivedMap[tx.accountId] = derivedMap[tx.accountId]! + (tx.isIncome ? tx.amount : -tx.amount);
+      }
+      if (enabledIds.contains(tx.accountId)) {
+        if (tx.isIncome) {
+          totalIncome += tx.amount;
+          if (tx.date.year == now.year && tx.date.month == now.month) monthlyIncome += tx.amount;
+        } else {
+          totalExpense += tx.amount;
+          if (tx.date.year == now.year && tx.date.month == now.month) monthlyExpense += tx.amount;
+        }
+      }
+    }
+
+    double totalBalance = 0.0;
+    double excludedBalance = 0.0;
+    final List<Map<String, dynamic>> accountsJson = [];
+    for (final acc in allAccounts) {
+      final bal = derivedMap[acc.id] ?? acc.balance;
+      if (acc.isEnabled && !acc.excludeFromTotal) {
+        totalBalance += bal;
+      } else if (acc.isEnabled && acc.excludeFromTotal) {
+        excludedBalance += bal;
+      }
+      accountsJson.add({
+        'id': acc.id,
+        'name': acc.name,
+        'type': acc.type.name,
+        'balance': double.parse(bal.toStringAsFixed(2)),
+        'isEnabled': acc.isEnabled,
+        'excludeFromTotal': acc.excludeFromTotal,
+      });
+    }
+
+    final sortedAll = [...allTx]..sort((a, b) => b.date.compareTo(a.date));
+    final recentPersonal = sortedAll.take(120).map((t) => {
+      'id': t.id,
+      'externalRefId': t.externalRefId,
+      'amount': t.amount,
+      'isIncome': t.isIncome,
+      'categoryId': t.categoryId,
+      'accountId': t.accountId,
+      'accountName': accountNameMap[t.accountId] ?? 'Account',
+      'note': t.note,
+      'date': t.date.toIso8601String(),
+    }).toList();
+
+    portfolioSnap = FinogenPortfolioSnapshot(
+      totalBalance: double.parse(totalBalance.toStringAsFixed(2)),
+      totalIncome: double.parse(totalIncome.toStringAsFixed(2)),
+      totalExpense: double.parse(totalExpense.toStringAsFixed(2)),
+      monthlyIncome: double.parse(monthlyIncome.toStringAsFixed(2)),
+      monthlyExpense: double.parse(monthlyExpense.toStringAsFixed(2)),
+      excludedBalance: double.parse(excludedBalance.toStringAsFixed(2)),
+      accounts: accountsJson,
+      recentPersonalTransactions: recentPersonal,
+    );
+  }
+
+  FinogenNovagenSyncService.scheduleSync(resultState, portfolio: portfolioSnap);
+  return resultState;
 });

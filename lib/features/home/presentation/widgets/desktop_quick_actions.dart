@@ -4,6 +4,7 @@ import 'package:lucide_icons/lucide_icons.dart';
 import 'package:intl/intl.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/providers/navigation_providers.dart';
+import '../../../../core/providers/auth_state_provider.dart';
 import '../../../../core/providers/account_providers.dart';
 import '../../../../core/providers/transaction_providers.dart';
 import '../../../../core/providers/settings_provider.dart';
@@ -54,8 +55,10 @@ class DesktopQuickActions extends ConsumerWidget {
               Expanded(child: SizedBox(height: 64, child: _buildActionCard(context, 'Reports', LucideIcons.pieChart, neutralIconColor, () => ref.read(mainNavIndexProvider.notifier).setIndex(5)))),
             ],
           ),
-          const SizedBox(height: 12),
-          _buildGfHoldingCard(context, ref),
+          if (ref.watch(isOwnerProvider)) ...[
+            const SizedBox(height: 12),
+            _buildGfHoldingCard(context, ref),
+          ],
         ],
       ),
     );
