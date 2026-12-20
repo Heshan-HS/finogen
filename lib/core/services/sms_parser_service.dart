@@ -52,7 +52,10 @@ class SmsParserService {
       return _parseEzCashSms(cleanBody, smsTimestamp: smsTimestamp, isSecondarySim: true);
     }
 
-    if (cleanBody.contains('NationsSMS') || cleanBody.contains('Account No. 2005')) {
+    if (cleanBody.contains('NationsSMS') ||
+        cleanBody.contains('Account No. 2005') ||
+        cleanBody.toUpperCase().contains('NATIONS SAVER') ||
+        cleanBody.contains('2005XXXXX951')) {
       return _parseNationsSms(cleanBody, smsTimestamp: smsTimestamp);
     } else if (cleanBody.contains('eZ Cash') ||
                cleanBody.contains('RN:20') ||
@@ -71,18 +74,38 @@ class SmsParserService {
       caseSensitive: false,
     );
     final amountMatch = amountReg.firstMatch(body);
-    if (amountMatch == null) return null;
 
-    final amountStr = amountMatch.group(1)!.replaceAll(',', '');
-    final amount = double.tryParse(amountStr);
-    if (amount == null || amount <= 0) return null;
+    double? amount;
+    String? typeStr;
+    String? customDesc;
+    String accNo = '2005xxxx0951';
 
-    final typeStr = amountMatch.group(2)!.toUpperCase();
+    if (amountMatch != null) {
+      amount = double.tryParse(amountMatch.group(1)!.replaceAll(',', ''));
+      typeStr = amountMatch.group(2)!.toUpperCase();
+    } else {
+      // Handle NTB bill payments / transfers without CR/DR suffix, e.g.:
+      // "Dear Customer, bill Payment made from NATIONS SAVER 2005XXXXX951 to Airtel for LKR 1,285.00 on 20 December 2026 09:59 PM."
+      final billReg = RegExp(
+        r'(?:bill\s+payment|payment)\s+made\s+from\s+(?:NATIONS\s+SAVER\s+)?([0-9a-zA-Z]+)\s+to\s+(.+?)\s+for\s+LKR\s*([0-9,]+(?:\.[0-9]{1,2})?)',
+        caseSensitive: false,
+      );
+      final billMatch = billReg.firstMatch(body);
+      if (billMatch != null) {
+        accNo = billMatch.group(1)!;
+        final payee = billMatch.group(2)!.trim();
+        amount = double.tryParse(billMatch.group(3)!.replaceAll(',', ''));
+        typeStr = 'DR';
+        customDesc = 'Bill Payment to $payee';
+      }
+    }
+
+    if (amount == null || amount <= 0 || typeStr == null) return null;
     final isIncome = typeStr == 'CR';
 
     final accReg = RegExp(r'Account\s+No\.?\s*([0-9a-zA-Z]+)', caseSensitive: false);
     final accMatch = accReg.firstMatch(body);
-    final accNo = accMatch != null ? accMatch.group(1)! : '2005xxxx0951';
+    if (accMatch != null) accNo = accMatch.group(1)!;
 
     final balReg = RegExp(r'Current\s+Bal(?:ance)?\s+LKR\s*([0-9,]+(?:\.[0-9]{1,2})?)', caseSensitive: false);
     final balMatch = balReg.firstMatch(body);
@@ -90,7 +113,7 @@ class SmsParserService {
 
     final descReg = RegExp(r'^([A-Z0-9\s\/\-_]+?)\s+was\s+performed', caseSensitive: false);
     final descMatch = descReg.firstMatch(body);
-    String noteDesc = descMatch != null ? descMatch.group(1)!.trim() : (isIncome ? "Deposit / Transfer" : "Withdrawal / Payment");
+    String noteDesc = customDesc ?? (descMatch != null ? descMatch.group(1)!.trim() : (isIncome ? "Deposit / Transfer" : "Withdrawal / Payment"));
 
     final effectiveDate = smsTimestamp ?? DateTime.now();
 
